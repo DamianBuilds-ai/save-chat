@@ -1,0 +1,34 @@
+name: Bug report
+description: Something did not work
+body:
+  - type: markdown
+    attributes:
+      value: "**Don't paste your saved chat here. Those files hold your private words, and this page is public.**"
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+  - type: dropdown
+    id: system
+    attributes:
+      label: Mac / Linux / Windows
+      options:
+        - Mac
+        - Linux
+        - Windows
+  - type: input
+    id: version
+    attributes:
+      label: Claude Code version
+      description: Run `claude --version`
+  - type: checkboxes
+    id: private
+    attributes:
+      label: Before you send
+      options:
+        - label: I checked that nothing private is in this report.
+          required: true
