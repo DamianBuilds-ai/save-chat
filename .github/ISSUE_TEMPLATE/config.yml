@@ -1,1 +1,5 @@
 blank_issues_enabled: false
+contact_links:
+  - name: Known limits
+    url: https://github.com/DamianBuilds-ai/save-chat#limits
+    about: Check here first. It may already be on the list.

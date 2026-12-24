@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The page for reporting a problem links to the known limits first.
+
 ## 1.0.0 - 2026-12-25
 
 - First version. Saves your exact words, the chat's replies, your notes and a copy of the transcript before /compact.
