@@ -1,7 +1,11 @@
 # Changelog
 
-## Unreleased
+## 1.0.1 - 2026-12-28
 
+- A message typed after a save and before a compact is now in the next save.
+- A test score no longer counts after the notes changed; gate --score writes it.
+- Comment marks in your own words no longer hide lines from the DECIDED check.
+- Temp files left by a stopped run are now cleaned up when you save or resume.
 - The page for reporting a problem links to the known limits first.
 
 ## 1.0.0 - 2026-12-25

@@ -12,6 +12,7 @@ import argparse
 import datetime
 import glob
 import gzip
+import hashlib
 import json
 import os
 import re
@@ -40,6 +41,7 @@ PASS_SCORE = 10
 CHECK_FILES = ("census.md", "questions.md", "key.md", "test.md")
 ASIDE = "set-aside.json"
 
+TEMP_NAME = re.compile(r"\.tmp-[a-z0-9_]{8}")  # what temp_file leaves behind when the script is stopped
 HEDGES = re.compile(r"\b(for now|maybe|we['\u2019]ll see|might|could|i think|probably|for tonight|this run)\b", re.I)
 UU = re.compile(rb'"uuid":"([0-9a-f-]{36})","timestamp":"([0-9T:.\-]+Z)"')
 UU_NEW = re.compile(rb'"timestamp":"([0-9T:.\-]+Z)","uuid":"([0-9a-f-]{36})"')  # newer key order
@@ -133,6 +135,21 @@ def temp_file(path, fill):
 
 def write_private(path, text):
     os.replace(temp_file(path, lambda f: f.write(text.encode("utf-8", "replace"))), path)
+
+
+def drop_temps(folder):
+    """Remove the temp files a stopped run left in this save folder (and its talk and late folders) and in
+    .save-chat around it. Only what temp_file makes: its exact name, a plain file, private to the owner.
+    Only for the chat's own save: another chat may be writing one right now."""
+    for where in (os.path.dirname(folder), folder, os.path.join(folder, "talk"), os.path.join(folder, "late")):
+        try:
+            for name in [] if os.path.islink(where) else os.listdir(where):
+                path = os.path.join(where, name)
+                if TEMP_NAME.fullmatch(name) and os.path.isfile(path) and not os.path.islink(path) \
+                        and (os.name == "nt" or os.stat(path).st_mode & 0o777 == 0o600):
+                    os.unlink(path)
+        except OSError:  # not there, or not readable: tidying up must never stop a save
+            pass
 
 
 def git_refusal(paths):
@@ -891,7 +908,7 @@ def how_to_finish(number, folder, owner=None):
                 "start --set-aside, which leaves the old folder untouched, records it as set aside, and makes the "
                 "next number." % (number, owner, folder))
     return ("Save %03d is not finished: %s. Finish it first, from the first step not done: fill in notes.md, "
-            "run pack, test the notes and log the score, then run: finish" % (number, folder))
+            "run pack, test the notes and log the score with gate --score, then run: finish" % (number, folder))
 
 
 def refuse_other_chat(number, folder, mine):
@@ -908,8 +925,69 @@ def read_notes(folder):
         return f.read()
 
 
-def check_notes(number, text):
-    """The 3 checks -> [(passed, name, reason)]."""
+def template_path():
+    return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "templates", "notes.md")
+
+
+def strip_comments(text):
+    """Blank the notes template's own comments, and a comment alone on its line (line numbers are kept). Any other
+    '<!--' or '-->' is somebody's text: marks in two places must never hide the lines between them."""
+    try:
+        with open(template_path(), encoding="utf-8", errors="replace") as f:
+            own = re.findall(r"<!--.*?-->", f.read(), flags=re.S)
+    except OSError:
+        own = []
+    for comment in own:
+        text = re.sub(r"(?m)^%s[ \t]*$" % re.escape(comment), "\n" * comment.count("\n"), text)
+    return re.sub(r"(?m)^<!--(?:(?!-->).)*-->[ \t]*$", "", text)
+
+
+def notes_digest(text):
+    """What the test saw. Blank lines and the script's own IN PROGRESS line are left out."""
+    kept = "\n".join(x.rstrip() for x in text.split("\n") if x.strip() and not x.startswith("IN PROGRESS: save "))
+    return hashlib.sha256(kept.encode("utf-8", "replace")).hexdigest()
+
+
+def test_problem(folder):
+    """-> why the newest test result cannot speak for the notes as they are now, or None."""
+    paths = [p for name in ("test*.md", "retest*.md") for p in glob.glob(os.path.join(glob.escape(folder), name))]
+    times = [os.stat(p).st_mtime_ns for p in paths if os.path.isfile(p) and os.path.getsize(p)]
+    if not times:
+        return "there is no test result (test.md is missing or empty)"
+    if max(times) < os.stat(os.path.join(folder, "notes.md")).st_mtime_ns:
+        return "the notes changed after the test"
+    return None
+
+
+HOW_TO_SCORE = 'run: gate --score "first 8/10, re-test 10/10" (with the real score)'
+
+
+def retest_first(problem):
+    return ("%s. Fix any other FAIL first, then start a fresh helper as in step 8 (all %d questions, "
+            "answers in a new file, test2.md or the next free number), then %s"
+            % (problem, PASS_SCORE, HOW_TO_SCORE))
+
+
+def write_score(number, folder, score):
+    """Put the score line into notes.md and record what the notes then say. The file keeps its time, so the
+    same test still counts if gate is run again with nothing changed."""
+    path = os.path.join(folder, "notes.md")
+    mark = "Notes test (save %03d):" % number
+    lines = read_notes(folder).rstrip("\n").split("\n")
+    old = [i for i, x in enumerate(lines) if x.lstrip("- ").startswith(mark)]
+    at = old[-1] - len(old) + 1 if old else len(lines)
+    lines = [x for i, x in enumerate(lines) if i not in old]
+    lines.insert(at, "%s %s" % (mark, score))
+    when = os.stat(path).st_mtime_ns
+    write_private(path, "\n".join(lines) + "\n")
+    os.utime(path, ns=(when, when))
+    info = load_info(folder)
+    info["scored_notes"] = notes_digest(read_notes(folder))
+    store_info(folder, info)
+
+
+def check_notes(number, text, folder, refused=None):
+    """The 3 checks -> [(passed, name, reason)]. `refused`: why gate would not write a score."""
     lines = text.split("\n")
     marker = "IN PROGRESS: save %03d " % number
     ok = len(lines) > 1 and lines[1].startswith(marker)
@@ -919,12 +997,17 @@ def check_notes(number, text):
     score = "Notes test (save %03d):" % number
     logged = [line for line in lines if line.lstrip("- ").startswith(score)]
     found = re.findall(r"\b(?:first|re-test) (\w+)/(\w+)", logged[-1]) if logged else []
-    ok = found[-1:] == [(str(PASS_SCORE), str(PASS_SCORE))]
-    out.append((ok, "test score", "a passing score is logged" if ok else
-                "no passing score. notes.md needs a line like '%s first 8/10, re-test 10/10' (pass is %d/%d)"
-                % (score, PASS_SCORE, PASS_SCORE)))
+    why = None
+    if refused:
+        why = retest_first(refused) + ". No score was written"
+    elif found[-1:] != [(str(PASS_SCORE), str(PASS_SCORE))]:
+        why = "no passing score. Test the notes, then %s; pass is %d/%d" % (HOW_TO_SCORE, PASS_SCORE, PASS_SCORE)
+    elif load_info(folder).get("scored_notes") != notes_digest(text):
+        problem = test_problem(folder)
+        why = retest_first(problem) if problem else "gate did not write this score line. Now %s" % HOW_TO_SCORE
+    out.append((not why, "test score", why or "a passing score is logged"))
 
-    shown = re.sub(r"<!--.*?-->", lambda m: "\n" * m.group(0).count("\n"), text, flags=re.S).split("\n")
+    shown = strip_comments(text).split("\n")
     bad = [i for i, line in enumerate(shown, 1)
            if (line.startswith("- DECIDED") or " DECIDED " in line) and HEDGES.search(line)]
     out.append((not bad, "decided lines", "no unsure words in DECIDED lines" if not bad else
@@ -933,14 +1016,15 @@ def check_notes(number, text):
     return out
 
 
-def run_checks(number, folder):
+def run_checks(number, folder, refused=None):
     text = read_notes(folder)
-    results = check_notes(number, text)
+    results = check_notes(number, text, folder, refused)
     for ok, name, why in results:
         print("%s %s: %s" % ("PASS" if ok else "FAIL", name, why))
     lines = len(text.rstrip("\n").split("\n"))
     if lines > NOTES_LINES:
-        print("note: notes.md is %d lines; keep it to %d at most." % (lines, NOTES_LINES))
+        print("note: notes.md is %d lines; keep it to %d at most%s." % (lines, NOTES_LINES, "" if refused or not results[1][0]
+              else " in the next save. Leave this one as it is: a change now needs a new test"))
     failed = sum(1 for r in results if not r[0])
     print("gate: %s" % ("PASS" if not failed else "FAIL (%d of %d)" % (failed, len(results))))
     return not failed
@@ -988,7 +1072,7 @@ def cmd_start(args):
     if previous:
         source = os.path.join(previous[-1][1], "notes.md")
     else:
-        source = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "templates", "notes.md")
+        source = template_path()
         if not os.path.isfile(source):
             raise Stop("The notes template is missing: %s. Copy the whole %s folder again. Nothing was created."
                        % (source, NAME))
@@ -1013,6 +1097,7 @@ def cmd_start(args):
         for p in made:  # take back only what this run created
             os.rmdir(p) if os.path.isdir(p) else os.unlink(p)
         raise
+    drop_temps(folder)
     notes = os.path.join(folder, "notes.md")
     write_private(notes, "\n".join(lines))
     session = args.session or os.environ.get("CLAUDE_CODE_SESSION_ID")
@@ -1035,6 +1120,12 @@ def cmd_start(args):
     return 0
 
 
+def previous_end(project, number, mine):
+    """Where this chat's last finished save stopped (UTC text), or ''."""
+    ends = [load_info(d) for n, d in saves(project) if n != number and is_mine(d, mine)]
+    return max([i["pack"].get("end") or i["pack"]["to"] for i in ends if i.get("finished") and i.get("pack")] or [""])
+
+
 def cmd_pack(args):
     project = project_path(args)
     window = window_size(args)
@@ -1049,12 +1140,17 @@ def cmd_pack(args):
         print(line)
     if chat.stale:
         raise Stop(chat.stale_text() + " Nothing was written.", E_STALE)
+    drop_temps(folder)
     info = load_info(folder)
     saved = (info.get("pack") or {}).get("since")
     if saved:  # a re-run may widen the window, never narrow it
         since = min(saved, since_arg or saved)
     else:
         since = since_arg or info.get("since") or chat.last_compact or chat.start
+    end = previous_end(project, number, [c.id for c in chat.members])
+    by_hand = bool(since_arg or (info.get("pack") or {}).get("by_hand"))
+    if end and not by_hand:  # what was said after the last save and before a compact would be in no save
+        since = min(since, utc_text(to_dt(end) + datetime.timedelta(milliseconds=1)))
     data = read_chat(chat)
     said = [c for c in data["said"] if c["ts"] >= since]
     replies = [r for r in data["replies"] if r["ts"] >= since]
@@ -1099,7 +1195,9 @@ def cmd_pack(args):
     finally:
         for tmp in temps.values():
             os.unlink(tmp)
-    info.update(save=number, pack={"lineage": [c.id for c in chat.members], "since": since, "to": chat.last_real})
+    end = max([chat.last_real] + [c["ts"] for c in said])  # a queued message can be newer than the last reply
+    info.update(save=number, pack={"lineage": [c.id for c in chat.members], "since": since, "to": chat.last_real,
+                                   "end": end, "by_hand": by_hand})
     store_info(folder, info)
 
     print("save %03d written:" % number)
@@ -1119,7 +1217,7 @@ def cmd_pack(args):
 
 def cmd_late(args):
     project = project_path(args)
-    when = args.when
+    when, folder = args.when, None
     if when is None or when.isdigit() or os.path.isdir(when):
         if when is None:
             packed = [(n, d) for n, d in saves(project) if load_info(d).get("pack")]
@@ -1136,6 +1234,8 @@ def cmd_late(args):
         since = parse_time(when)
         what = local(since)
     chat = Chat(args, project)
+    if folder and is_mine(folder, [c.id for c in chat.members]):
+        drop_temps(folder)
     data = read_chat(chat)
     said = [c for c in data["said"] if c["ts"] > since]
     for line in chat.heading():
@@ -1202,13 +1302,25 @@ def refuse_tracked_notes(folder):
 
 
 def cmd_gate(args):
+    if args.score is not None and not re.fullmatch(r"first \d+/\d+(, re-test \d+/\d+)?", args.score):
+        raise Stop('I cannot read this score: %s (use "first 8/10, re-test 10/10" or "first 10/10"). '
+                   "Nothing was written." % args.score)
     project = project_path(args)
     number, folder = pick_save(project, args.save, my_ids(args, project))
     if load_info(folder).get("finished"):
         print("Save %03d is already finished; nothing to check." % number)
         return 0
     refuse_tracked_notes(folder)
-    return 0 if run_checks(number, folder) else E_GATE
+    if is_mine(folder, my_ids(args, project)):
+        drop_temps(folder)
+    refused = None
+    if args.score is not None:
+        refuse_other_chat(number, folder, my_ids(args, project))
+        read_notes(folder)  # says "run start first" when there is none
+        refused = test_problem(folder)
+        if not refused:
+            write_score(number, folder, args.score)
+    return 0 if run_checks(number, folder, refused) else E_GATE
 
 
 def cmd_finish(args):
@@ -1220,6 +1332,7 @@ def cmd_finish(args):
         return 0
     refuse_other_chat(number, folder, my_ids(args, project))
     refuse_tracked_notes(folder)
+    drop_temps(folder)
     passed = run_checks(number, folder)
     missing = []
     for name in CHECK_FILES:
@@ -1279,7 +1392,10 @@ def build_parser():
     p.add_argument("--part-bytes", type=int, default=TALK_PART_BYTES, help="size of each talk file")
     for name, func, text in (("gate", cmd_gate, "run the 3 checks on the notes"),
                              ("finish", cmd_finish, "run the checks and, if they pass, mark the save finished")):
-        add(name, func, text).add_argument("--save", help="save number (default: the newest)")
+        p = add(name, func, text)
+        p.add_argument("--save", help="save number (default: the newest)")
+        if name == "gate":
+            p.add_argument("--score", help='write the test score into the notes, for example "first 8/10, re-test 10/10"')
     return ap
 
 

@@ -186,7 +186,7 @@ class Gate(Case):
         self.assertIn("already finished", self.run_tool("finish").stdout)
 
     def test_first_time_full_marks(self):
-        self.score(line="Notes test (save 001): first 10/10")
+        self.score(text="first 10/10")
         self.run_tool("gate")
 
     def test_in_progress_line_fails(self):
@@ -220,12 +220,15 @@ class Gate(Case):
                           "line %d\n" % number, r.stdout)
         self.write(self.notes(), base + "- LEAN maybe blue\n- DECIDED 10:00 green roof - \"yes\"\n"
                    "<!-- - DECIDED never write maybe here -->\n")
+        self.score()  # the notes changed, so the test is done again
         self.run_tool("gate")
 
     def test_long_notes_get_a_note(self):
-        self.score()
         self.write(self.notes(), "line\n" * 90, "a")
-        self.assertIn("keep it to 80 at most", self.run_tool("gate").stdout)
+        self.score()
+        self.assertIn("keep it to 80 at most in the next save. Leave this one as it is", self.run_tool("gate").stdout)
+        self.write(self.notes(), "- LEAN more\n", "a")
+        self.assertIn("keep it to 80 at most.", self.run_tool("gate", code=5).stdout)
 
     def test_finish_without_words_refused(self):
         os.remove(os.path.join(self.folder(), "words.md"))

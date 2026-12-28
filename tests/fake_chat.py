@@ -153,7 +153,11 @@ class Case(unittest.TestCase):
         for name in ("census.md", "questions.md", "key.md", "test.md"):
             self.write(os.path.join(self.folder(number), name), "made up\n")
 
-    def score(self, number=1, line=None):
+    def score(self, number=1, line=None, text="first 8/10, re-test 10/10"):
+        """The helpers' files, then the score as the chat logs it. `line`: typed into the notes by hand instead."""
         self.checked(number)
-        self.write(self.notes(number), "\n" + (line or "Notes test (save %03d): first 8/10, re-test 10/10" % number)
-                   + "\n", "a")
+        if line:
+            self.write(self.notes(number), "\n" + line + "\n", "a")
+            return
+        sid = json.loads(self.read(self.folder(number), "save.json"))["session"]
+        self.run_tool("gate", "--save", str(number), "--session", sid or SID, "--score", text)

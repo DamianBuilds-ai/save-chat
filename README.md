@@ -56,7 +56,7 @@ In a chat, say "save this chat" or "save the chat before I compact". When it is 
 
 If a save was stopped halfway, say "finish the save".
 
-Already compacted? You can still save: the transcript keeps the words. A save normally starts at the last compact. A half-done save keeps the start it had, even if a compact happens before you finish it. To go further back, ask for it with `--since` and a date or time, for example `--since 2026-01-31`.
+Already compacted? You can still save: the transcript keeps the words. A save normally starts at the last compact, or where your last save ended if that was earlier. A half-done save keeps the start it had, even if a compact happens before you finish it. To go further back, ask for it with `--since` and a date or time, for example `--since 2026-01-31`.
 
 Older chats work too, as long as Claude Code still has the transcript. By default it deletes old transcripts after about 30 days.
 

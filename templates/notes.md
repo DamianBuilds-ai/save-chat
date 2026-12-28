@@ -37,5 +37,5 @@
 <!-- Absolute paths, older ask lists too. -->
 
 ## Notes test
-<!-- After the test, add the score here at the start of its own line:
+<!-- Never type the score. gate --score writes it here:
 Notes test (save NNN): first _/10, re-test _/10 -->
